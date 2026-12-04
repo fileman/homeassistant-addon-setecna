@@ -96,8 +96,11 @@ func do(m *mqtt.MqttServer, s *scraper.Scraper) {
 	for {
 		response, fetchError = s.Fetch()
 		if fetchError != nil {
-			log.Print("Unable to fetch data from Setecna servers: ", err)
-			log.Print("Try again in 30 seconds")
+			log.Print("Unable to fetch data from Setecna servers: ", fetchError)
+			log.Print("Logging in again and retrying in 30 seconds")
+			if loginErr := s.Relogin(); loginErr != nil {
+				log.Print("Unable to login to Setecna servers: ", loginErr)
+			}
 			time.Sleep(time.Second * 30)
 		} else {
 			break
@@ -222,13 +225,22 @@ func do(m *mqtt.MqttServer, s *scraper.Scraper) {
 			messages := response.GetUpdatedValues(systemID, params)
 			m.BatchPublish(messages, 100)
 		} else {
-			log.Print("Unable to fetch data from Setecna servers: ", err)
+			log.Print("Unable to fetch data from Setecna servers: ", fetchError)
 			log.Print("Try again in 30 seconds")
 		}
 		time.Sleep(time.Second * 10)
 		s.AskRefresh()
 		time.Sleep(time.Second * 20)
 		response, fetchError = s.Fetch()
+		if fetchError != nil {
+			// Session probably expired: log in again and retry once right away
+			log.Print("Fetch failed (", fetchError, "), logging in again")
+			if loginErr := s.Relogin(); loginErr != nil {
+				log.Print("Unable to login to Setecna servers: ", loginErr)
+			} else {
+				response, fetchError = s.Fetch()
+			}
+		}
 	}
 }
 

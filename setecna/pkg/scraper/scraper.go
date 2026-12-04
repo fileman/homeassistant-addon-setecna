@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -62,6 +63,20 @@ func extractMetaProperty(t html.Token, prop string) (content string, ok bool) {
 	}
 
 	return
+}
+
+var titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+// describeBody returns a short, log-friendly hint of what a non-JSON reply is.
+func describeBody(body []byte) string {
+	text := string(body)
+	if m := titleRe.FindStringSubmatch(text); m != nil {
+		return "page title: " + strings.TrimSpace(m[1])
+	}
+	if len(text) > 120 {
+		text = text[:120]
+	}
+	return "body starts with: " + strings.TrimSpace(text)
 }
 
 type FlexString string
@@ -127,6 +142,8 @@ func (r *Response) GetUpdatedValues(systemID string, params models.ParamsMap) (m
 
 type Scraper struct {
 	client          *http.Client
+	user            string
+	password        string
 	loginURL        string
 	fetchUpdatesURL string
 	askRefreshURL   string
@@ -172,6 +189,10 @@ func (s *Scraper) Init(systemID string, debugDump bool) {
 }
 
 func (s *Scraper) Login(user, password string) error {
+	// Remember the credentials so the session can be renewed when it expires
+	s.user = user
+	s.password = password
+
 	// Parse URL
 	u, err := url.Parse(s.loginURL)
 	if err != nil {
@@ -200,6 +221,18 @@ func (s *Scraper) Login(user, password string) error {
 		return err
 	}
 	return nil
+}
+
+// Relogin discards the (expired) session cookies and logs in again with the
+// credentials given at the first login. The next Fetch asks for the full list.
+func (s *Scraper) Relogin() error {
+	jar, err := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	if err != nil {
+		return err
+	}
+	s.client.Jar = jar
+	s.lastFetch = ""
+	return s.Login(s.user, s.password)
 }
 
 func (s *Scraper) AskRefresh() error {
@@ -299,7 +332,11 @@ func (s *Scraper) Fetch() (Response, error) {
 
 	var result Response
 	if err := json.Unmarshal(body, &result); err != nil {
-		log.Println("Can not unmarshal JSON", err)
+		log.Printf("Can not unmarshal JSON: %v (HTTP %d, %s, %s)", err, resp.StatusCode, resp.Request.URL.Path, describeBody(body))
+		// Usually an HTML page: the session has expired. Report it so the
+		// caller can log in again instead of silently stopping the updates.
+		s.lastFetch = ""
+		return Response{}, err
 	}
 
 	s.lastFetch = result.Timestamp
